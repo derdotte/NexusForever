@@ -13,10 +13,19 @@ namespace NexusForever.Game.Abstract.Quest
         ImmutableList<IQuestObjectiveInfo> Objectives { get; }
         ImmutableDictionary<uint, Quest2RewardEntry> Rewards { get; }
 
-        bool IsQuestMentioned { get; }
-
         bool IsAutoComplete();
         bool IsCommunicatorReceived();
+
+        /// <summary>
+        /// Returns if the quest can only be completed via the communicator while one of its messages applies.
+        /// </summary>
+        bool IsCommunicatorReceivedByMessage();
+
+        /// <summary>
+        /// Returns if there is no way to hand in the quest, it is completed together with its last objective.
+        /// </summary>
+        bool IsCompletedByServer();
+
         bool CanBeCalledBack();
         bool CannotAbandon();
         bool CannotAbandonWhenAchieved();

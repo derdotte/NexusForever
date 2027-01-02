@@ -80,7 +80,7 @@ namespace NexusForever.Network.World.Message.Model
 
         public void Write(GamePacketWriter writer)
         {
-            writer.Write(LuaEventId);
+            writer.Write(LuaEventId, 14u);
             writer.Write(LuaEvents.Count);
             foreach (ILuaEventData luaEvent in LuaEvents)
             {

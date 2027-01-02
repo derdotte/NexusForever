@@ -172,6 +172,7 @@ namespace NexusForever.Game.Entity
                         CompletedToday = now < q.Reset
                     }).ToList(),
                 Inactive = inactiveQuests.Values
+                    .Where(q => !q.PendingDelete)
                     .Select(q => new ServerQuestInit.QuestInactive
                     {
                         QuestId = q.Id,
@@ -181,7 +182,8 @@ namespace NexusForever.Game.Entity
                     .Select(q => new ServerQuestInit.QuestActive
                     {
                         QuestId    = q.Id,
-                        State      = q.State,
+                        // the client works out from the objectives that a quest is achieved
+                        State      = QuestState.Accepted,
                         Flags      = q.GetStateFlags(),
                         QuestTimeElapsed      = q.Timer ?? 0u,
                         Objectives = q.Select(o => new ServerQuestInit.QuestActive.Objective
@@ -230,7 +232,9 @@ namespace NexusForever.Game.Entity
         /// </summary>
         public QuestState? GetQuestState(ushort questId)
         {
-            return GetQuest(questId)?.State;
+            // a quest with a withdrawn offer is kept until it's deleted with the next save
+            IQuest quest = GetQuest(questId);
+            return quest?.PendingDelete == true ? null : quest?.State;
         }
 
         /// <summary>
@@ -324,7 +328,7 @@ namespace NexusForever.Game.Entity
                 return;
             }
 
-            if (GetQuest(questId) != null)
+            if (GetQuestState(questId) != null)
                 return;
 
             QuestMention(info);
@@ -335,6 +339,55 @@ namespace NexusForever.Game.Entity
         /// </summary>
         public void QuestMention(IQuestInfo info)
         {
+            IQuest quest = GetNewQuest(info);
+            quest.State = QuestState.Mentioned;
+            inactiveQuests.Add((ushort)info.Entry.Id, quest);
+
+            log.LogTrace($"Mentioned new quest {info.Entry.Id}.");
+        }
+
+        /// <summary>
+        /// Mention a quest which the client offers from a communicator message, or remove it once the client withdraws the offer.
+        /// </summary>
+        public void QuestCommunicatorOffer(ushort questId, bool offered)
+        {
+            IQuestInfo info = globalQuestManager.GetQuestInfo(questId);
+            if (info == null)
+                throw new ArgumentException($"Invalid quest {questId}!");
+
+            QuestState? state = GetQuestState(questId);
+            if (!offered)
+            {
+                // a quest which is ignored stays ignored
+                if (state is QuestState.Mentioned or QuestState.Abandoned or QuestState.Botched)
+                    QuestWithdraw(questId);
+
+                return;
+            }
+
+            if (state != null)
+                return;
+
+            if (!IsOfferedByCommunicator(info) || !MeetsPrerequisites(info) || IsQuestLimitReached(info))
+                throw new QuestException($"Player {player.CharacterId} tried to report quest {questId} which isn't offered to them!");
+
+            QuestMention(questId);
+        }
+
+        private void QuestWithdraw(ushort questId)
+        {
+            IQuest quest = GetQuest(questId, GetQuestFlags.Inactive);
+            quest.EnqueueDelete(true);
+            quest.State = QuestState.Unknown;
+
+            log.LogTrace($"Withdrew offer of quest {questId}.");
+        }
+
+        /// <summary>
+        /// Return the existing <see cref="IQuest"/> without any progress or a new one, it isn't active, inactive or completed until it is added again.
+        /// </summary>
+        private IQuest GetNewQuest(IQuestInfo info)
+        {
             IQuest quest = GetQuest((ushort)info.Entry.Id);
             if (quest == null)
             {
@@ -344,10 +397,7 @@ namespace NexusForever.Game.Entity
             else
                 QuestReset(quest);
 
-            quest.State = QuestState.Mentioned;
-            inactiveQuests.Add((ushort)info.Entry.Id, quest);
-
-            log.LogTrace($"Mentioned new quest {info.Entry.Id}.");
+            return quest;
         }
 
         /// <summary>
@@ -365,31 +415,15 @@ namespace NexusForever.Game.Entity
                 return;
             }
 
-            IQuest quest = GetQuest(questId);
-            QuestAdd(info, quest, item);
+            QuestAdd(info, item);
         }
 
-        private void QuestAdd(IQuestInfo info, IQuest quest, IItem item)
+        private void QuestAdd(IQuestInfo info, IItem item)
         {
-            if (quest?.State is QuestState.Accepted or QuestState.Achieved)
-                throw new QuestException($"Player {player.CharacterId} tried to start quest {info.Entry.Id} which is already in progress!");
+            ValidateQuestStart(info);
 
-            // if quest has already been completed make sure it's repeatable and the reset period has elapsed
-            if (quest?.State == QuestState.Completed)
-            {
-                if (!info.IsRepeatable())
-                    throw new QuestException($"Player {player.CharacterId} tried to start quest {info.Entry.Id} which they have already completed!");
-
-                DateTime? resetTime = GetQuest((ushort)info.Entry.Id, GetQuestFlags.Completed).Reset;
-                if (DateTime.UtcNow < resetTime)
-                    throw new QuestException($"Player {player.CharacterId} tried to start quest {info.Entry.Id} which hasn't reset yet!");
-            }
-
-            ValidatePeriodicQuest(info);
-
-            // the client can offer a quest from a communicator message without the server knowing about it
-            // only a quest without any message is certain to be unknown to the player
-            if (quest == null && info.IsCommunicatorOnly() && !info.IsQuestMentioned)
+            // the client reports a quest once it is offered by a communicator message
+            if (info.IsCommunicatorOnly() && GetQuestState((ushort)info.Entry.Id) == null)
                 throw new QuestException($"Player {player.CharacterId} tried to start quest {info.Entry.Id} which hasn't been offered to them!");
 
             if (item != null)
@@ -401,25 +435,65 @@ namespace NexusForever.Game.Entity
             }
             else
             {
-                // make sure the player is in range of a quest giver or they are eligible for a communicator message that starts the quest
+                // make sure the player is in range of a quest giver or the quest is offered by the communicator
                 if (!globalQuestManager.GetQuestGivers((ushort)info.Entry.Id)
                         .Any(c => player.GetVisibleCreature<WorldEntity>(c).Any())
                     && !IsOfferedByCommunicator(info))
                     throw new QuestException($"Player {player.CharacterId} tried to start quest {info.Entry.Id} without quest giver!");
             }
 
-            // server doesn't send an error message for prerequisites since the client does the exact same checks
-            // it's assumed that a player could never get here without cheating in some way
-            if (!MeetsPrerequisites(info))
-                throw new QuestException($"Player {player.CharacterId} tried to start quest {info.Entry.Id} without meeting the prerequisites!");
+            if (IsQuestLimitReached(info))
+                throw new QuestException($"Player {player.CharacterId} tried to start quest {info.Entry.Id} with too many active quests!");
 
             QuestAdd(info);
         }
 
+        /// <summary>
+        /// Make sure the player can start the quest, no matter where it is offered.
+        /// </summary>
+        private void ValidateQuestStart(IQuestInfo info)
+        {
+            IQuest quest = GetQuest((ushort)info.Entry.Id);
+            if (quest?.State is QuestState.Accepted or QuestState.Achieved)
+                throw new QuestException($"Player {player.CharacterId} tried to start quest {info.Entry.Id} which is already in progress!");
+
+            // if quest has already been completed make sure it's repeatable and the reset period has elapsed
+            if (quest?.State == QuestState.Completed)
+            {
+                if (!info.IsRepeatable())
+                    throw new QuestException($"Player {player.CharacterId} tried to start quest {info.Entry.Id} which they have already completed!");
+
+                if (DateTime.UtcNow < quest.Reset)
+                    throw new QuestException($"Player {player.CharacterId} tried to start quest {info.Entry.Id} which hasn't reset yet!");
+            }
+
+            ValidatePeriodicQuest(info);
+
+            // server doesn't send an error message for prerequisites since the client does the exact same checks
+            // it's assumed that a player could never get here without cheating in some way
+            if (!MeetsPrerequisites(info))
+                throw new QuestException($"Player {player.CharacterId} tried to start quest {info.Entry.Id} without meeting the prerequisites!");
+        }
+
         private bool IsOfferedByCommunicator(IQuestInfo info)
         {
-            return info.CanBeCalledBack()
-                && globalQuestManager.GetQuestCommunicatorMessages((ushort)info.Entry.Id).Any(m => m.Meets(player));
+            if (!info.CanBeCalledBack())
+                return false;
+
+            // once offered the quest stays on offer, even if the conditions of the message aren't met any more
+            if (GetQuestState((ushort)info.Entry.Id) is QuestState.Mentioned or QuestState.Ignored or QuestState.Abandoned or QuestState.Botched)
+                return true;
+
+            return globalQuestManager.GetQuestCommunicatorMessages((ushort)info.Entry.Id).Any(m => m.Meets(player));
+        }
+
+        private bool CanCompleteByCommunicator(IQuestInfo info)
+        {
+            if (info.IsCommunicatorReceivedByMessage())
+                return globalQuestManager.GetQuestCommunicatorMessages((ushort)info.Entry.Id)
+                    .Any(m => !m.IsSentByServer && m.Meets(player));
+
+            return info.IsCommunicatorReceived();
         }
 
         private void ValidatePeriodicQuest(IQuestInfo info)
@@ -483,19 +557,18 @@ namespace NexusForever.Game.Entity
             if (info.Entry.PrerequisiteId != 0u && !prerequisiteManager.Meets(player, info.Entry.PrerequisiteId))
                 return false;
 
-            if (!info.IsContract())
-            {
-                GameFormulaEntry entry = GameTableManager.Instance.GameFormula.GetEntry(655);
-                // client also hard codes 40 if entry doesn't exist
-                if (activeQuests.Values.Count(q => !q.Info.IsContract()) >= (entry?.Dataint0 ?? 40u))
-                    return false;
-            }
-            else
-            {
-                // TODO: contracts use reward property for max slots, RewardProperty.ActiveContractSlots
-            }
-
             return true;
+        }
+
+        private bool IsQuestLimitReached(IQuestInfo info)
+        {
+            // TODO: contracts use reward property for max slots, RewardProperty.ActiveContractSlots
+            if (info.IsContract())
+                return false;
+
+            GameFormulaEntry entry = GameTableManager.Instance.GameFormula.GetEntry(655);
+            // client also hard codes 40 if entry doesn't exist
+            return activeQuests.Values.Count(q => !q.Info.IsContract()) >= (entry?.Dataint0 ?? 40u);
         }
 
         private bool MeetsPrerequisiteQuests(IQuestInfo info, QuestPrerequisiteFlags flags)
@@ -593,17 +666,10 @@ namespace NexusForever.Game.Entity
                 return;
             }
 
-            IQuest quest = GetQuest((ushort)info.Entry.Id);
-            if (quest == null)
-            {
-                quest = questFactory.Resolve();
-                quest.Initialise(player, info);
-            }
-            else
-                QuestReset(quest);
-
-            quest.Accept();
+            // a quest without objectives can be completed as soon as it's accepted
+            IQuest quest = GetNewQuest(info);
             activeQuests.Add((ushort)info.Entry.Id, quest);
+            quest.Accept();
 
             log.LogTrace($"Accepted new quest {info.Entry.Id}.");
         }
@@ -620,6 +686,7 @@ namespace NexusForever.Game.Entity
                 case QuestState.Ignored:
                 case QuestState.Mentioned:
                 case QuestState.Abandoned:
+                case QuestState.Unknown:
                     inactiveQuests.Remove(quest.Id);
                     break;
             }
@@ -646,7 +713,7 @@ namespace NexusForever.Game.Entity
             if (quest.State != QuestState.Botched)
                 throw new QuestException($"Player {player.CharacterId} tried to restart quest {questId} which hasn't been failed!");
 
-            QuestAdd(info, quest, null);
+            QuestAdd(info, null);
         }
 
         /// <summary>
@@ -669,9 +736,7 @@ namespace NexusForever.Game.Entity
             inactiveQuests[questId] = quest;
 
             quest.ResetProgress();
-
-            // quests offered by a communicator message stay on offer, they may not be able to be re-collected
-            quest.State = quest.Info.IsQuestMentioned ? QuestState.Mentioned : QuestState.Abandoned;
+            quest.State = QuestState.Abandoned;
 
             log.LogTrace($"Abandoned quest {questId}.");
         }
@@ -738,30 +803,30 @@ namespace NexusForever.Game.Entity
                 if (!info.IsAutoComplete())
                     throw new QuestException($"Player {player.CharacterId} tried to complete quest {questId} which they don't have!");
 
-                QuestAdd(questId, null);
-                quest = GetQuest(questId, GetQuestFlags.Active);
-
-                // the player has already been informed why the quest couldn't be added
-                if (quest == null)
-                    return;
-
-                quest.State = QuestState.Achieved;
+                ValidateQuestStart(info);
             }
-
-            if (quest.State != QuestState.Achieved)
+            else if (quest.State != QuestState.Achieved)
                 throw new QuestException($"Player {player.CharacterId} tried to complete quest {questId} which wasn't complete!");
 
             if (communicator)
             {
                 // TODO: check if this is complete, client seems to also refer to contact info
                 // for more see QuestTracker:HelperShowQuestCallbackBtn in LUA which contains the logic to show the complete button in the quest tracker
-                if (!quest.Info.IsCommunicatorReceived())
+                if (!CanCompleteByCommunicator(info))
                     throw new QuestException($"Player {player.CharacterId} tried to complete quest {questId} without communicator message!");
             }
             else
             {
                 if (!globalQuestManager.GetQuestReceivers(questId).Any(c => player.GetVisibleCreature<WorldEntity>(c).Any()))
                     throw new QuestException($"Player {player.CharacterId} tried to complete quest {questId} without any quest receiver!");
+            }
+
+            if (quest == null)
+            {
+                // the quest is handed in without being accepted, the client is only told that it's completed
+                quest = GetNewQuest(info);
+                activeQuests.Add(questId, quest);
+                quest.State = QuestState.Achieved;
             }
 
             quest.RewardQuest(reward);
@@ -787,7 +852,7 @@ namespace NexusForever.Game.Entity
             if (quest == null)
                 return;
 
-            quest.CompleteQuest();
+            quest.RewardQuest(0);
 
             activeQuests.Remove(questId);
             completedQuests.Add(questId, quest);
@@ -805,7 +870,6 @@ namespace NexusForever.Game.Entity
             IQuest quest = GetQuest(questId);
             if (quest == null)
             {
-                // the client can offer a quest from a communicator message before the server has mentioned it
                 if (!IsOfferedByCommunicator(questInfo))
                     throw new QuestException($"Player {player.CharacterId} tried to ignore quest {questId} which isn't offered to them!");
 

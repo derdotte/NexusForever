@@ -15,6 +15,11 @@ namespace NexusForever.Game.Quest
         public uint Id => entry.Id;
         public ushort QuestId => (ushort)entry.QuestIdDelivered;
 
+        /// <summary>
+        /// Returns if the message is only shown when the server sends it, the client shows all others itself.
+        /// </summary>
+        public bool IsSentByServer => ((CommunicatorMessageFlags)entry.Flags & CommunicatorMessageFlags.SentByServer) != 0;
+
         private readonly CommunicatorMessagesEntry entry;
 
         /// <summary>

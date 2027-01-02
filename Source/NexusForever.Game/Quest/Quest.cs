@@ -182,13 +182,22 @@ namespace NexusForever.Game.Quest
             Reset = null;
             State = QuestState.Accepted;
 
-            if (objectives.Count == 0)
-                State = QuestState.Achieved;
-
             InitialiseItems();
             InitialiseTimers();
 
             player.VisibilityUpdate();
+
+            if (objectives.Count == 0)
+                Achieve();
+        }
+
+        private void Achieve()
+        {
+            State = QuestState.Achieved;
+
+            // a script can have completed the quest already
+            if (State == QuestState.Achieved && Info.IsCompletedByServer())
+                player.QuestManager.QuestComplete(Id);
         }
 
         private void InitialiseItems()
@@ -222,6 +231,24 @@ namespace NexusForever.Game.Quest
 
         public void Save(CharacterContext context)
         {
+            if (PendingDelete)
+            {
+                // nothing to delete when the quest was never saved, the objectives are deleted together with the quest
+                if (!PendingCreate)
+                {
+                    var model = new CharacterQuestModel
+                    {
+                        Id      = player.CharacterId,
+                        QuestId = Id
+                    };
+
+                    context.Entry(model).State = EntityState.Deleted;
+                }
+
+                saveMask = QuestSaveMask.None;
+                return;
+            }
+
             if (saveMask != QuestSaveMask.None)
             {
                 if ((saveMask & QuestSaveMask.Create) != 0)
@@ -235,16 +262,6 @@ namespace NexusForever.Game.Quest
                         Timer   = Timer,
                         Reset   = Reset
                     });
-                }
-                else if ((saveMask & QuestSaveMask.Delete) != 0)
-                {
-                    var model = new CharacterQuestModel
-                    {
-                        Id      = player.CharacterId,
-                        QuestId = Id
-                    };
-
-                    context.Entry(model).State = EntityState.Deleted;
                 }
                 else
                 {
@@ -562,8 +579,11 @@ namespace NexusForever.Game.Quest
             if (PendingDelete)
                 return;
 
-            if (State == QuestState.Achieved)
+            if (State != QuestState.Accepted)
                 return;
+
+            var updatedObjectives = new List<IQuestObjective>();
+            var changedObjectives = new List<IQuestObjective>();
 
             // Order in reverse Index so that sequential steps don't completed by the same action
             foreach (IQuestObjective objective in objectives
@@ -579,17 +599,27 @@ namespace NexusForever.Game.Quest
                 uint oldProgress = objective.Progress;
                 update(objective);
 
+                updatedObjectives.Add(objective);
                 if (objective.Progress != oldProgress)
+                    changedObjectives.Add(objective);
+            }
+
+            // optional objectives can stay open, they can't be progressed any more once the quest is achieved
+            bool isAchieved = RequiredObjectivesComplete();
+
+            // the client is only told about the end of the quest when it is completed by the server
+            if (!isAchieved || !Info.IsCompletedByServer())
+                foreach (IQuestObjective objective in changedObjectives)
                     SendQuestObjectiveUpdate(objective);
 
+            foreach (IQuestObjective objective in updatedObjectives)
                 scriptCollection?.Invoke<IQuestScript>(s => s.OnObjectiveUpdate(objective));
-            }
 
             player.VisibilityUpdate();
 
-            // optional objectives can stay open, they can't be progressed any more once the quest is achieved
-            if (RequiredObjectivesComplete())
-                State = QuestState.Achieved;
+            // a script can have achieved or completed the quest already
+            if (isAchieved && State == QuestState.Accepted)
+                Achieve();
         }
 
         private bool CanUpdateObjective(IQuestObjective objective)
@@ -637,13 +667,17 @@ namespace NexusForever.Game.Quest
         /// </summary>
         private void OnStateChange(QuestState oldState)
         {
-            player.Session.EnqueueMessageEncrypted(new ServerQuestStateChange
+            // the client works out from the objectives that a quest is achieved
+            if (State != QuestState.Achieved)
             {
-                QuestId    = Id,
-                QuestState = State
-            });
+                player.Session.EnqueueMessageEncrypted(new ServerQuestStateChange
+                {
+                    QuestId    = Id,
+                    QuestState = State
+                });
+            }
 
-            // check if this quest and state is a trigger for a new communicator message
+            // check if this quest and state is a trigger for a new communicator message which is sent by the server
             foreach (ICommunicatorMessage message in GlobalQuestManager.Instance.GetQuestCommunicatorQuestStateTriggers(Id, state))
                 if (message.Meets(player))
                     player.QuestManager.QuestMention(message.QuestId);

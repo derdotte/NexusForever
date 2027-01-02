@@ -108,6 +108,11 @@ namespace NexusForever.Game.Quest
             foreach (CommunicatorMessagesEntry entry in GameTableManager.Instance.CommunicatorMessages.Entries
                 .Where(e => e.QuestIdDelivered != 0u))
             {
+                // the client shows all other messages itself and reports the quest it offers
+                ICommunicatorMessage communicator = communicatorStore[entry.Id];
+                if (!communicator.IsSentByServer)
+                    continue;
+
                 foreach ((ushort QuestId, QuestState QuestState) p in
                     entry.Quests.Zip(entry.States, (a, b) => ((ushort)a, (QuestState)b)))
                 {
@@ -120,7 +125,6 @@ namespace NexusForever.Game.Quest
                     if (!builder.ContainsKey(p))
                         builder.Add(p, new List<ICommunicatorMessage>());
 
-                    ICommunicatorMessage communicator = communicatorStore[entry.Id];
                     builder[p].Add(communicator);
                 }
             }
@@ -178,7 +182,7 @@ namespace NexusForever.Game.Quest
         }
 
         /// <summary>
-        /// Return a collection of <see cref="ICommunicatorMessage"/>'s that are triggered when a quest hits a certain state.
+        /// Return a collection of <see cref="ICommunicatorMessage"/>'s sent by the server that are triggered when a quest hits a certain state.
         /// </summary>
         public IEnumerable<ICommunicatorMessage> GetQuestCommunicatorQuestStateTriggers(ushort questId, QuestState state)
         {

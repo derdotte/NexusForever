@@ -37,7 +37,7 @@ namespace NexusForever.Game.Abstract.Quest
         IEnumerable<ICommunicatorMessage> GetQuestCommunicatorMessages(ushort questId);
 
         /// <summary>
-        /// Return a collection of <see cref="ICommunicatorMessage"/>'s that are triggered when a quest hits a certain state.
+        /// Return a collection of <see cref="ICommunicatorMessage"/>'s sent by the server that are triggered when a quest hits a certain state.
         /// </summary>
         IEnumerable<ICommunicatorMessage> GetQuestCommunicatorQuestStateTriggers(ushort questId, QuestState state);
     }

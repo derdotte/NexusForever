@@ -74,6 +74,11 @@ namespace NexusForever.Game.Abstract.Entity
         void QuestMention(IQuestInfo info);
 
         /// <summary>
+        /// Mention a quest which the client offers from a communicator message, or remove it once the client withdraws the offer.
+        /// </summary>
+        void QuestCommunicatorOffer(ushort questId, bool offered);
+
+        /// <summary>
         /// Add a quest from supplied id, optionally supplying <see cref="IItem"/> which was used to start the quest.
         /// </summary>
         void QuestAdd(ushort questId, IItem item);

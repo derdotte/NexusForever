@@ -19,8 +19,6 @@ namespace NexusForever.Game.Quest
         public ImmutableList<IQuestObjectiveInfo> Objectives { get; private set; }
         public ImmutableDictionary<uint, Quest2RewardEntry> Rewards { get; private set; }
 
-        public bool IsQuestMentioned => GlobalQuestManager.Instance.GetQuestCommunicatorMessages((ushort)Entry.Id).ToList().Count > 0u;
-
         /// <summary>
         /// Create a new <see cref="IQuestInfo"/> using supplied <see cref="Quest2Entry"/>.
         /// </summary>
@@ -83,6 +81,25 @@ namespace NexusForever.Game.Quest
         public bool IsCommunicatorReceived()
         {
             return (Entry.Flags & 0x08) != 0 ;
+        }
+
+        /// <summary>
+        /// Returns if the quest can only be completed via the communicator while one of its messages applies.
+        /// </summary>
+        public bool IsCommunicatorReceivedByMessage()
+        {
+            return ((QuestFlags)Entry.Flags & QuestFlags.CompletedByMessage) != 0;
+        }
+
+        /// <summary>
+        /// Returns if there is no way to hand in the quest, it is completed together with its last objective.
+        /// </summary>
+        public bool IsCompletedByServer()
+        {
+            return !IsCommunicatorReceived()
+                && !IsCommunicatorReceivedByMessage()
+                && !IsContract()
+                && !GlobalQuestManager.Instance.GetQuestReceivers((ushort)Entry.Id).Any();
         }
 
         public bool CanBeCalledBack()
