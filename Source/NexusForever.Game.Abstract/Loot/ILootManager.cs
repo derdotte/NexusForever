@@ -52,6 +52,16 @@ namespace NexusForever.Game.Abstract.Loot
         void GenerateLoot(IGroup group, IUnitEntity lootedEntity);
 
         /// <summary>
+        /// Generates loot for the specified player from a collected entity and hands it over at once.
+        /// </summary>
+        /// <param name="looter">The player who collected the entity.</param>
+        /// <param name="collectedEntity">The entity that was collected.</param>
+        /// <returns>
+        /// <see langword="true"/> if the entity has loot assigned, even if none was generated for the player, otherwise <see langword="false"/>.
+        /// </returns>
+        bool CollectLoot(IPlayer looter, IUnitEntity collectedEntity);
+
+        /// <summary>
         /// Vacuums all loot in range for the specified player.
         /// </summary>
         /// <param name="player">The player to vacuum loot for.</param>

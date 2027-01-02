@@ -40,5 +40,38 @@ namespace NexusForever.Game.Entity
                 QuestChecklistIdx = QuestChecklistIdx
             };
         }
+
+        /// <summary>
+        /// Invoked when <see cref="ICollectableUnitEntity"/>'s activate succeeds.
+        /// </summary>
+        public override void OnActivateSuccess(IPlayer activator)
+        {
+            base.OnActivateSuccess(activator);
+            GiveLoot(activator);
+        }
+
+        /// <summary>
+        /// Collect the <see cref="ICollectableUnitEntity"/> without casting a spell on it.
+        /// </summary>
+        /// <remarks>
+        /// Does nothing if the creature has an activation spell, those are collected when the cast succeeds.
+        /// </remarks>
+        public void Collect(IPlayer collector)
+        {
+            if (CreatureInfo.Entry == null || CreatureInfo.Entry.Spell4IdActivate[0] != 0u)
+                return;
+
+            GiveLoot(collector);
+        }
+
+        private void GiveLoot(IPlayer looter)
+        {
+            // only the first player gets the loot
+            if (PendingRemoval)
+                return;
+
+            if (Map.LootManager.CollectLoot(looter, this))
+                RemoveFromMap();
+        }
     }
 }
